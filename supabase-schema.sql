@@ -1783,10 +1783,22 @@ DROP FUNCTION IF EXISTS public.reset_selesai(UUID) CASCADE;
 CREATE OR REPLACE FUNCTION public.reset_selesai(p_sesi UUID)
 RETURNS JSONB AS $$
 BEGIN
-    DELETE FROM public.jawaban_siswa WHERE sesi_id = p_sesi;
+    -- Hapus riwayat pelanggaran agar siswa tidak langsung terkunci saat masuk kembali
     DELETE FROM public.pelanggaran WHERE sesi_id = p_sesi;
-    DELETE FROM public.sesi_ujian WHERE id = p_sesi;
-    RETURN jsonb_build_object('ok', true, 'status', 'belum');
+
+    -- JAWABAN SISWA TETAP DIPERTAHANKAN (JANGAN DIHAPUS DARI public.jawaban_siswa)
+    -- Kembalikan status sesi_ujian menjadi 'berlangsung', buka kunci, kosongkan nilai & waktu selesai
+    UPDATE public.sesi_ujian
+    SET status = 'berlangsung',
+        terkunci = false,
+        selesai = NULL,
+        nilai = NULL,
+        alasan_kunci = NULL,
+        jumlah_pelanggaran = 0,
+        updated_at = NOW()
+    WHERE id = p_sesi;
+
+    RETURN jsonb_build_object('ok', true, 'status', 'berlangsung');
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
