@@ -5,7 +5,7 @@
 <link rel="manifest" href="/manifest.webmanifest?v=18"/><link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=18"/><link rel="icon" type="image/svg+xml" href="/icons/favicon.svg?v=18"/><link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=18"/><meta name="apple-mobile-web-app-capable" content="yes"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
-<title>LockExam</title>
+<title>ExamBro</title>
 <style>
 :root{--vz:1}@media(min-width:1024px){:root{--vz:.9}html{zoom:.9}}
 body{margin:0;font-family:"Plus Jakarta Sans",system-ui,sans-serif}
@@ -19,4 +19,4 @@ body{margin:0;font-family:"Plus Jakarta Sans",system-ui,sans-serif}
 </style>  <script type="module" crossorigin src="/assets/index-l3-6NSvD.js"></script>
   <link rel="stylesheet" crossorigin href="/assets/index-BkufhDMT.css">
 </head>
-<body translate="no" class="notranslate"><div id="root"><div class="boot"><div class="m"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></div><div class="l">Lock<b>Exam</b></div><div class="t"><i></i></div><small>Menyiapkan aplikasi…</small></div></div></body></html>
+<body translate="no" class="notranslate"><div id="root"><div class="boot"><div class="m"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></div><div class="l">Exam<b>Bro</b></div><div class="t"><i></i></div><small>Menyiapkan aplikasi…</small></div></div></body></html>
