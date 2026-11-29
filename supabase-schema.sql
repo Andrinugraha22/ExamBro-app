@@ -228,6 +228,10 @@ CREATE TABLE IF NOT EXISTS public.seb_pengaturan (
 );
 
 -- 3. PASTIKAN SEMUA KOLOM ADA (IDEMPOTENT)
+ALTER TABLE public.siswa ADD COLUMN IF NOT EXISTS kelas TEXT;
+UPDATE public.siswa SET kelas = kelas_kode WHERE kelas IS NULL;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS kelas_kode TEXT;
+UPDATE public.profiles SET kelas_kode = kelas WHERE kelas_kode IS NULL;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'admin';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email TEXT;
@@ -996,18 +1000,23 @@ BEGIN
     v_user_id := auth.uid();
     
     -- Ambil data siswa
-    SELECT nisn, nama, kelas INTO v_nisn, v_nama, v_kelas
+    SELECT nisn, nama, COALESCE(kelas, kelas_kode) INTO v_nisn, v_nama, v_kelas
     FROM public.profiles WHERE id = v_user_id;
 
     IF v_nisn IS NULL THEN
-        SELECT nisn, nama, kelas INTO v_nisn, v_nama, v_kelas
+        SELECT nisn, nama, COALESCE(kelas_kode, kelas) INTO v_nisn, v_nama, v_kelas
         FROM public.siswa WHERE user_id = v_user_id;
+    END IF;
+
+    IF v_nisn IS NULL THEN
+        SELECT nisn, nama, COALESCE(kelas_kode, kelas) INTO v_nisn, v_nama, v_kelas
+        FROM public.siswa WHERE nisn = (SELECT raw_user_meta_data->>'username' FROM auth.users WHERE id = v_user_id);
     END IF;
 
     IF v_nisn IS NULL THEN
         SELECT COALESCE(raw_user_meta_data->>'username', split_part(email, '@', 1)), 
                COALESCE(raw_user_meta_data->>'nama', 'Siswa'),
-               raw_user_meta_data->>'kelas'
+               COALESCE(raw_user_meta_data->>'kelas', raw_user_meta_data->>'kelas_kode')
         INTO v_nisn, v_nama, v_kelas
         FROM auth.users WHERE id = v_user_id;
     END IF;
@@ -1773,28 +1782,11 @@ GRANT EXECUTE ON FUNCTION public.buka_kunci(UUID) TO anon, authenticated, servic
 DROP FUNCTION IF EXISTS public.reset_selesai(UUID) CASCADE;
 CREATE OR REPLACE FUNCTION public.reset_selesai(p_sesi UUID)
 RETURNS JSONB AS $$
-DECLARE
-    v_sesi RECORD;
 BEGIN
-    SELECT * INTO v_sesi FROM public.sesi_ujian WHERE id = p_sesi;
-    IF v_sesi.id IS NULL THEN
-        RETURN jsonb_build_object('ok', false, 'message', 'Sesi tidak ditemukan');
-    END IF;
-
-    UPDATE public.sesi_ujian
-    SET status = 'berlangsung',
-        terkunci = false,
-        selesai = NULL,
-        nilai = NULL,
-        benar = 0,
-        salah = 0,
-        kosong = 0,
-        alasan_kunci = NULL,
-        jumlah_pelanggaran = 0,
-        updated_at = NOW()
-    WHERE id = p_sesi;
-
-    RETURN jsonb_build_object('ok', true, 'status', 'berlangsung');
+    DELETE FROM public.jawaban_siswa WHERE sesi_id = p_sesi;
+    DELETE FROM public.pelanggaran WHERE sesi_id = p_sesi;
+    DELETE FROM public.sesi_ujian WHERE id = p_sesi;
+    RETURN jsonb_build_object('ok', true, 'status', 'belum');
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
