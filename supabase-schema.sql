@@ -233,6 +233,7 @@ CREATE TABLE IF NOT EXISTS public.seb_pengaturan (
 
 -- 3. PASTIKAN SEMUA KOLOM ADA (IDEMPOTENT)
 -- Migrasi tabel settings agar mendukung multi-sekolah (onConflict: sekolah_id,key)
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid();
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
 DO $$
 DECLARE r RECORD;
@@ -248,10 +249,13 @@ BEGIN
     ';
     EXECUTE 'ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_key_key';
     FOR r IN
-        SELECT conname FROM pg_constraint
-        WHERE conrelid = 'public.settings'::regclass
-          AND contype = 'u'
-          AND array_length(conkey, 1) = 1
+        SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+        WHERE c.conrelid = 'public.settings'::regclass
+          AND c.contype IN ('p', 'u')
+          AND array_length(c.conkey, 1) = 1
+          AND a.attname = 'key'
     LOOP
         EXECUTE format('ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS %I', r.conname);
     END LOOP;
@@ -380,8 +384,21 @@ ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS bentuk TEXT DEFAULT 'SMA';
 ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS jenjang TEXT DEFAULT 'SMA';
 ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'Negeri';
 ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS status_sekolah TEXT DEFAULT 'Negeri';
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS alamat TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS rt TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS rw TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kode_pos TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS desa_kelurahan TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kelurahan TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kelurahan_kode TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kecamatan TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kecamatan_kode TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kabupaten_kota TEXT;
 ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kabkota TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS kabkota_kode TEXT;
 ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS provinsi TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS provinsi_kode TEXT;
+ALTER TABLE public.sekolah ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 ALTER TABLE public.sesi_ujian ADD COLUMN IF NOT EXISTS nisn TEXT;
 ALTER TABLE public.sesi_ujian ADD COLUMN IF NOT EXISTS nama_siswa TEXT;
