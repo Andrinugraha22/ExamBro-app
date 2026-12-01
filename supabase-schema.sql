@@ -739,26 +739,34 @@ CREATE TRIGGER trg_settings_sync_sekolah
     AFTER INSERT OR UPDATE ON public.settings
     FOR EACH ROW EXECUTE FUNCTION public.trg_sync_settings_to_sekolah();
 
--- Bucket storage 'logo' untuk unggah logo sekolah
+-- Bucket storage 'logo' dan 'gambar-soal' untuk unggah logo sekolah & gambar soal
 DO $$
 BEGIN
     INSERT INTO storage.buckets (id, name, public)
     VALUES ('logo', 'logo', true)
     ON CONFLICT (id) DO UPDATE SET public = true;
 
+    INSERT INTO storage.buckets (id, name, public)
+    VALUES ('gambar-soal', 'gambar-soal', true)
+    ON CONFLICT (id) DO UPDATE SET public = true;
+
     DROP POLICY IF EXISTS "logo_public_read" ON storage.objects;
     CREATE POLICY "logo_public_read" ON storage.objects FOR SELECT TO public
-    USING (bucket_id = 'logo');
+    USING (bucket_id IN ('logo', 'gambar-soal'));
 
     DROP POLICY IF EXISTS "logo_auth_write" ON storage.objects;
     CREATE POLICY "logo_auth_write" ON storage.objects FOR INSERT TO authenticated
-    WITH CHECK (bucket_id = 'logo');
+    WITH CHECK (bucket_id IN ('logo', 'gambar-soal'));
 
     DROP POLICY IF EXISTS "logo_auth_update" ON storage.objects;
     CREATE POLICY "logo_auth_update" ON storage.objects FOR UPDATE TO authenticated
-    USING (bucket_id = 'logo');
+    USING (bucket_id IN ('logo', 'gambar-soal'));
+
+    DROP POLICY IF EXISTS "logo_auth_delete" ON storage.objects;
+    CREATE POLICY "logo_auth_delete" ON storage.objects FOR DELETE TO authenticated
+    USING (bucket_id IN ('logo', 'gambar-soal'));
 EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE 'storage logo setup notice: %', SQLERRM;
+    RAISE NOTICE 'storage setup notice: %', SQLERRM;
 END $$;
 -- 13. SEMUA FUNGSI RPC DATABASE
 -- ------------------------------------------------------------------------------
@@ -957,9 +965,14 @@ BEGIN
     IF v_sekolah_id IS NULL THEN
         SELECT id INTO v_sekolah_id FROM public.sekolah WHERE LOWER(email) = LOWER(auth.jwt()->>'email') LIMIT 1;
     END IF;
+    IF v_sekolah_id IS NULL THEN
+        v_sekolah_id := public.my_sekolah_id();
+    END IF;
     RETURN v_sekolah_id;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
+
+GRANT EXECUTE ON FUNCTION public.my_sekolah() TO anon, authenticated, service_role;
 
 -- [RPC 5] daftar_paket
 DROP FUNCTION IF EXISTS public.daftar_paket() CASCADE;
