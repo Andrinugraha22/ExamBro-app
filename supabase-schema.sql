@@ -1022,7 +1022,7 @@ BEGIN
 
     FOR v_item IN SELECT * FROM jsonb_array_elements(p_soal)
     LOOP
-        INSERT INTO public.soal (paket_id, pertanyaan, opsi_a, opsi_b, opsi_c, opsi_d, kunci, mapel_kode, jenis_kode, tingkat)
+        INSERT INTO public.soal (paket_id, pertanyaan, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, kunci, mapel_kode, jenis_kode, tingkat)
         VALUES (
             v_paket_id,
             COALESCE(v_item->>'pertanyaan', ''),
@@ -1030,6 +1030,7 @@ BEGIN
             COALESCE(v_item->>'opsi_b', ''),
             COALESCE(v_item->>'opsi_c', ''),
             COALESCE(v_item->>'opsi_d', ''),
+            COALESCE(v_item->>'opsi_e', ''),
             COALESCE(v_item->>'kunci', 'A'),
             p_mapel, p_jenis, p_tingkat
         );
@@ -1057,8 +1058,8 @@ BEGIN
     VALUES (v_orig.sekolah_id, p_nama, v_orig.mapel_kode, v_orig.jenis_kode, v_orig.tingkat)
     RETURNING id INTO v_new_id;
 
-    INSERT INTO public.soal (paket_id, pertanyaan, opsi_a, opsi_b, opsi_c, opsi_d, kunci, mapel_kode, jenis_kode, tingkat)
-    SELECT v_new_id, pertanyaan, opsi_a, opsi_b, opsi_c, opsi_d, kunci, mapel_kode, jenis_kode, tingkat
+    INSERT INTO public.soal (paket_id, pertanyaan, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, kunci, mapel_kode, jenis_kode, tingkat)
+    SELECT v_new_id, pertanyaan, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, kunci, mapel_kode, jenis_kode, tingkat
     FROM public.soal WHERE paket_id = p_id;
 
     RETURN jsonb_build_object('ok', true, 'id', v_new_id);
