@@ -16,7 +16,8 @@ UPDATE auth.users SET phone = NULL WHERE phone = '';
 -- 2. TABEL-TABEL UTAMA
 CREATE TABLE IF NOT EXISTS public.settings (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    key TEXT UNIQUE NOT NULL,
+    sekolah_id TEXT,
+    key TEXT NOT NULL,
     value JSONB NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -220,14 +221,65 @@ CREATE TABLE IF NOT EXISTS public.pelanggaran (
 );
 
 CREATE TABLE IF NOT EXISTS public.seb_pengaturan (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    sekolah_id TEXT,
-    kunci_konfigurasi TEXT,
-    browser_exam_key TEXT,
-    aktif BOOLEAN DEFAULT FALSE
+    id INT NOT NULL DEFAULT 1,
+    sekolah_id TEXT NOT NULL DEFAULT 'sch_1',
+    config_key TEXT,
+    bek TEXT[] DEFAULT '{}',
+    aktif BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (sekolah_id, id)
 );
 
 -- 3. PASTIKAN SEMUA KOLOM ADA (IDEMPOTENT)
+-- Migrasi tabel settings agar mendukung multi-sekolah (onConflict: sekolah_id,key)
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
+UPDATE public.settings SET sekolah_id = COALESCE(
+    NULLIF(sekolah_id, ''),
+    (SELECT id FROM public.sekolah ORDER BY created_at ASC LIMIT 1),
+    'sch_1'
+) WHERE sekolah_id IS NULL OR sekolah_id = '';
+ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_key_key;
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'public.settings'::regclass
+          AND contype = 'u'
+          AND array_length(conkey, 1) = 1
+    LOOP
+        EXECUTE format('ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS %I', r.conname);
+    END LOOP;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS settings_sekolah_key_uidx ON public.settings (sekolah_id, key);
+
+-- Migrasi seb_pengaturan jika id sebelumnya bertipe UUID
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'seb_pengaturan'
+          AND column_name = 'id' AND data_type = 'uuid'
+    ) THEN
+        DROP TABLE public.seb_pengaturan CASCADE;
+        CREATE TABLE public.seb_pengaturan (
+            id INT NOT NULL DEFAULT 1,
+            sekolah_id TEXT NOT NULL DEFAULT 'sch_1',
+            config_key TEXT,
+            bek TEXT[] DEFAULT '{}',
+            aktif BOOLEAN DEFAULT FALSE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            PRIMARY KEY (sekolah_id, id)
+        );
+    ELSE
+        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS config_key TEXT;
+        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS bek TEXT[] DEFAULT '{}';
+        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+    END IF;
+END $$;
 ALTER TABLE public.siswa ADD COLUMN IF NOT EXISTS kelas TEXT;
 UPDATE public.siswa SET kelas = kelas_kode WHERE kelas IS NULL;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS kelas_kode TEXT;
@@ -345,9 +397,9 @@ GRANT ALL ON public.profiles TO anon, authenticated, service_role;
 GRANT ALL ON public.sekolah TO anon, authenticated, service_role;
 GRANT ALL ON public.settings TO anon, authenticated, service_role;
 
--- Pastikan sekolah default 'sch_1' ada
+-- Pastikan sekolah default 'sch_1' ada tanpa menimpa nama/NPSN yang sudah diubah
 INSERT INTO public.sekolah (id, nama, npsn, bentuk, jenjang, status, status_sekolah, email, status_akun, paket, kedaluwarsa_pada, max_kelas, max_siswa)
-VALUES (
+SELECT
     'sch_1',
     'SMK Khayalan',
     '12342345',
@@ -361,13 +413,13 @@ VALUES (
     NOW() + interval '365 years',
     100,
     5000
-)
-ON CONFLICT (id) DO UPDATE SET
-    nama = EXCLUDED.nama,
-    status_akun = 'aktif',
+WHERE NOT EXISTS (SELECT 1 FROM public.sekolah WHERE id = 'sch_1');
+
+UPDATE public.sekolah
+SET status_akun = 'aktif',
     paket = 'pro',
-    jenjang = 'SMA',
-    kedaluwarsa_pada = NOW() + interval '365 years';
+    kedaluwarsa_pada = NOW() + interval '365 years'
+WHERE id = 'sch_1';
 
 -- Sinkronkan SEMUA user yang ada di auth.users ke public.profiles
 INSERT INTO public.profiles (id, nama, email, role, sekolah_id)
@@ -522,6 +574,141 @@ DROP POLICY IF EXISTS "sesi_ujian_isolation" ON public.sesi_ujian;
 CREATE POLICY "sesi_ujian_isolation" ON public.sesi_ujian FOR ALL TO authenticated
 USING (public.is_superadmin() OR ujian_id IN (SELECT id FROM public.ujian WHERE sekolah_id = public.my_sekolah_id()))
 WITH CHECK (public.is_superadmin() OR ujian_id IN (SELECT id FROM public.ujian WHERE sekolah_id = public.my_sekolah_id()));
+
+-- Isolasi & Trigger Otomatis untuk public.settings dan public.seb_pengaturan
+ALTER TABLE public.settings ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "settings_open" ON public.settings;
+DROP POLICY IF EXISTS "settings_sekolah_isolation" ON public.settings;
+CREATE POLICY "settings_sekolah_isolation" ON public.settings FOR ALL TO authenticated
+USING (public.is_superadmin() OR sekolah_id = public.my_sekolah_id())
+WITH CHECK (public.is_superadmin() OR sekolah_id = public.my_sekolah_id());
+
+ALTER TABLE public.seb_pengaturan ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "seb_pengaturan_sekolah_isolation" ON public.seb_pengaturan;
+CREATE POLICY "seb_pengaturan_sekolah_isolation" ON public.seb_pengaturan FOR ALL TO authenticated
+USING (public.is_superadmin() OR sekolah_id = public.my_sekolah_id())
+WITH CHECK (public.is_superadmin() OR sekolah_id = public.my_sekolah_id());
+
+CREATE OR REPLACE FUNCTION public.sync_sekolah_npsn(p_sekolah_id TEXT, p_old_npsn TEXT, p_new_npsn TEXT)
+RETURNS VOID AS $$
+DECLARE
+    v_old_dom TEXT;
+    v_new_dom TEXT;
+BEGIN
+    IF p_old_npsn IS NULL OR p_new_npsn IS NULL OR TRIM(p_old_npsn) = '' OR TRIM(p_new_npsn) = '' OR TRIM(p_old_npsn) = TRIM(p_new_npsn) THEN
+        RETURN;
+    END IF;
+
+    v_old_dom := '@' || LOWER(TRIM(p_old_npsn)) || '.lockexam.local';
+    v_new_dom := '@' || LOWER(TRIM(p_new_npsn)) || '.lockexam.local';
+
+    UPDATE auth.users u
+    SET email = LOWER(split_part(u.email, '@', 1) || v_new_dom),
+        raw_user_meta_data = COALESCE(u.raw_user_meta_data, '{}'::jsonb) || jsonb_build_object('npsn', TRIM(p_new_npsn)),
+        updated_at = NOW()
+    WHERE LOWER(u.email) LIKE ('%' || v_old_dom)
+      AND u.id IN (SELECT p.id FROM public.profiles p WHERE p.sekolah_id = p_sekolah_id);
+
+    UPDATE auth.identities i
+    SET identity_data = i.identity_data || jsonb_build_object('email', u.email),
+        updated_at = NOW()
+    FROM auth.users u
+    WHERE i.user_id = u.id
+      AND LOWER(u.email) LIKE ('%' || v_new_dom)
+      AND u.id IN (SELECT p.id FROM public.profiles p WHERE p.sekolah_id = p_sekolah_id);
+
+    UPDATE public.profiles p
+    SET email = LOWER(split_part(p.email, '@', 1) || v_new_dom),
+        updated_at = NOW()
+    WHERE p.sekolah_id = p_sekolah_id
+      AND LOWER(p.email) LIKE ('%' || v_old_dom);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+CREATE OR REPLACE FUNCTION public.trg_fill_sekolah_id()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.sekolah_id IS NULL OR TRIM(NEW.sekolah_id) = '' THEN
+        NEW.sekolah_id := COALESCE(public.my_sekolah_id(), 'sch_1');
+    END IF;
+    NEW.updated_at := NOW();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+DROP TRIGGER IF EXISTS trg_settings_fill_sekolah ON public.settings;
+CREATE TRIGGER trg_settings_fill_sekolah
+    BEFORE INSERT OR UPDATE ON public.settings
+    FOR EACH ROW EXECUTE FUNCTION public.trg_fill_sekolah_id();
+
+DROP TRIGGER IF EXISTS trg_seb_fill_sekolah ON public.seb_pengaturan;
+CREATE TRIGGER trg_seb_fill_sekolah
+    BEFORE INSERT OR UPDATE ON public.seb_pengaturan
+    FOR EACH ROW EXECUTE FUNCTION public.trg_fill_sekolah_id();
+
+CREATE OR REPLACE FUNCTION public.trg_sync_settings_to_sekolah()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_nama TEXT;
+    v_npsn TEXT;
+    v_old_npsn TEXT;
+BEGIN
+    IF pg_trigger_depth() > 1 OR NEW.key <> 'sekolah' OR NEW.sekolah_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    v_nama := NULLIF(TRIM(COALESCE(NEW.value->>'nama', '')), '');
+    v_npsn := NULLIF(TRIM(COALESCE(NEW.value->>'npsn', '')), '');
+
+    SELECT npsn INTO v_old_npsn FROM public.sekolah WHERE id = NEW.sekolah_id;
+
+    IF v_nama IS NOT NULL THEN
+        UPDATE public.sekolah
+        SET nama = v_nama,
+            updated_at = NOW()
+        WHERE id = NEW.sekolah_id AND nama IS DISTINCT FROM v_nama;
+    END IF;
+
+    IF v_npsn IS NOT NULL AND v_npsn IS DISTINCT FROM v_old_npsn THEN
+        IF NOT EXISTS (SELECT 1 FROM public.sekolah WHERE npsn = v_npsn AND id <> NEW.sekolah_id) THEN
+            UPDATE public.sekolah
+            SET npsn = v_npsn,
+                updated_at = NOW()
+            WHERE id = NEW.sekolah_id;
+            PERFORM public.sync_sekolah_npsn(NEW.sekolah_id, v_old_npsn, v_npsn);
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+DROP TRIGGER IF EXISTS trg_settings_sync_sekolah ON public.settings;
+CREATE TRIGGER trg_settings_sync_sekolah
+    AFTER INSERT OR UPDATE ON public.settings
+    FOR EACH ROW EXECUTE FUNCTION public.trg_sync_settings_to_sekolah();
+
+-- Bucket storage 'logo' untuk unggah logo sekolah
+DO $$
+BEGIN
+    INSERT INTO storage.buckets (id, name, public)
+    VALUES ('logo', 'logo', true)
+    ON CONFLICT (id) DO UPDATE SET public = true;
+
+    DROP POLICY IF EXISTS "logo_public_read" ON storage.objects;
+    CREATE POLICY "logo_public_read" ON storage.objects FOR SELECT TO public
+    USING (bucket_id = 'logo');
+
+    DROP POLICY IF EXISTS "logo_auth_write" ON storage.objects;
+    CREATE POLICY "logo_auth_write" ON storage.objects FOR INSERT TO authenticated
+    WITH CHECK (bucket_id = 'logo');
+
+    DROP POLICY IF EXISTS "logo_auth_update" ON storage.objects;
+    CREATE POLICY "logo_auth_update" ON storage.objects FOR UPDATE TO authenticated
+    USING (bucket_id = 'logo');
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'storage logo setup notice: %', SQLERRM;
+END $$;
 -- 13. SEMUA FUNGSI RPC DATABASE
 -- ------------------------------------------------------------------------------
 
@@ -1637,13 +1824,24 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
 DROP FUNCTION IF EXISTS public.ubah_profil_sekolah(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) CASCADE;
+DROP FUNCTION IF EXISTS public.ubah_profil_sekolah(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) CASCADE;
 CREATE OR REPLACE FUNCTION public.ubah_profil_sekolah(
-    p_status TEXT DEFAULT NULL, p_alamat TEXT DEFAULT NULL,
-    p_rt TEXT DEFAULT NULL, p_rw TEXT DEFAULT NULL,
-    p_kode_pos TEXT DEFAULT NULL, p_kelurahan TEXT DEFAULT NULL,
-    p_kelurahan_kode TEXT DEFAULT NULL
+    p_status TEXT DEFAULT NULL,
+    p_alamat TEXT DEFAULT NULL,
+    p_rt TEXT DEFAULT NULL,
+    p_rw TEXT DEFAULT NULL,
+    p_kode_pos TEXT DEFAULT NULL,
+    p_kelurahan TEXT DEFAULT NULL,
+    p_kelurahan_kode TEXT DEFAULT NULL,
+    p_nama TEXT DEFAULT NULL,
+    p_npsn TEXT DEFAULT NULL
 ) RETURNS VOID AS $$
-DECLARE v_sekolah_id TEXT;
+DECLARE
+    v_sekolah_id TEXT;
+    v_old_npsn TEXT;
+    v_new_nama TEXT := NULLIF(TRIM(COALESCE(p_nama, '')), '');
+    v_new_npsn TEXT := NULLIF(TRIM(COALESCE(p_npsn, '')), '');
+    v_existing_val JSONB;
 BEGIN
     SELECT sekolah_id INTO v_sekolah_id FROM public.profiles WHERE id = auth.uid() LIMIT 1;
     IF v_sekolah_id IS NULL THEN
@@ -1651,14 +1849,62 @@ BEGIN
     END IF;
     IF v_sekolah_id IS NULL THEN RAISE EXCEPTION 'Sekolah tidak ditemukan.'; END IF;
 
+    IF p_nama IS NOT NULL AND v_new_nama IS NULL THEN
+        RAISE EXCEPTION 'Nama sekolah tidak boleh kosong.';
+    END IF;
+
+    IF p_npsn IS NOT NULL AND v_new_npsn IS NULL THEN
+        RAISE EXCEPTION 'NPSN tidak boleh kosong.';
+    END IF;
+
+    SELECT npsn INTO v_old_npsn FROM public.sekolah WHERE id = v_sekolah_id;
+
+    IF v_new_npsn IS NOT NULL AND v_new_npsn IS DISTINCT FROM v_old_npsn THEN
+        IF EXISTS (SELECT 1 FROM public.sekolah WHERE npsn = v_new_npsn AND id <> v_sekolah_id) THEN
+            RAISE EXCEPTION 'NPSN % sudah digunakan oleh sekolah lain.', v_new_npsn;
+        END IF;
+    END IF;
+
     UPDATE public.sekolah
-    SET status_sekolah = COALESCE(p_status, status_sekolah),
+    SET nama = COALESCE(v_new_nama, nama),
+        npsn = COALESCE(v_new_npsn, npsn),
+        status_sekolah = COALESCE(p_status, status_sekolah),
+        status = COALESCE(p_status, status),
         alamat = COALESCE(p_alamat, alamat),
-        rt = p_rt, rw = p_rw, kode_pos = p_kode_pos,
-        kelurahan = p_kelurahan, kelurahan_kode = p_kelurahan_kode
+        rt = p_rt,
+        rw = p_rw,
+        kode_pos = p_kode_pos,
+        kelurahan = p_kelurahan,
+        desa_kelurahan = p_kelurahan,
+        kelurahan_kode = p_kelurahan_kode,
+        updated_at = NOW()
     WHERE id = v_sekolah_id;
+
+    IF v_new_npsn IS NOT NULL AND v_new_npsn IS DISTINCT FROM v_old_npsn THEN
+        PERFORM public.sync_sekolah_npsn(v_sekolah_id, v_old_npsn, v_new_npsn);
+    END IF;
+
+    -- Sinkronkan juga ke public.settings agar header, Identitas Sekolah, dan Kop Naskah ikut terbarui
+    SELECT value INTO v_existing_val
+    FROM public.settings
+    WHERE sekolah_id = v_sekolah_id AND key = 'sekolah'
+    LIMIT 1;
+
+    IF v_existing_val IS NOT NULL THEN
+        UPDATE public.settings
+        SET value = v_existing_val
+            || CASE WHEN v_new_nama IS NOT NULL THEN jsonb_build_object('nama', v_new_nama) ELSE '{}'::jsonb END
+            || CASE WHEN v_new_npsn IS NOT NULL THEN jsonb_build_object('npsn', v_new_npsn) ELSE '{}'::jsonb END
+            || CASE WHEN p_alamat IS NOT NULL THEN jsonb_build_object('alamat', p_alamat) ELSE '{}'::jsonb END,
+            updated_at = NOW()
+        WHERE sekolah_id = v_sekolah_id AND key = 'sekolah';
+    END IF;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
+
+GRANT EXECUTE ON FUNCTION public.profil_sekolah() TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.ubah_profil_sekolah(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.sync_sekolah_npsn(TEXT, TEXT, TEXT) TO anon, authenticated, service_role;
 
 -- [RPC 18] monitor_ujian & seb_status & buka_kunci & kunci_siswa
 DROP FUNCTION IF EXISTS public.monitor_ujian(UUID) CASCADE;
@@ -2320,9 +2566,9 @@ SET
 -- KEMBALIKAN phone KE NULL JIKA ADA YANG TERLANJUR BERISI STRING KOSONG '' (MENCEGAH ERROR users_phone_key)
 UPDATE auth.users SET phone = NULL WHERE phone = '';
 
--- 2. Sinkronkan email & password SISWA (password default = NISN)
+-- 2. Sinkronkan email & password SISWA (password default = NISN, memakai NPSN sekolah masing-masing)
 UPDATE auth.users u
-SET email = LOWER(s.nisn || '@12342345.lockexam.local'),
+SET email = LOWER(s.nisn || '@' || COALESCE(sch.npsn, '12342345') || '.lockexam.local'),
     encrypted_password = extensions.crypt(s.nisn, extensions.gen_salt('bf')),
     email_confirmed_at = COALESCE(u.email_confirmed_at, NOW()),
     raw_app_meta_data = jsonb_build_object('provider', 'email', 'providers', array['email']),
@@ -2330,11 +2576,12 @@ SET email = LOWER(s.nisn || '@12342345.lockexam.local'),
     role = 'authenticated',
     updated_at = NOW()
 FROM public.siswa s
+LEFT JOIN public.sekolah sch ON sch.id = COALESCE(s.sekolah_id, 'sch_1')
 WHERE s.user_id = u.id OR LOWER(u.email) LIKE s.nisn || '@%';
 
--- 3. Sinkronkan email & password GURU (password default = NIP)
+-- 3. Sinkronkan email & password GURU (password default = NIP, memakai NPSN sekolah masing-masing)
 UPDATE auth.users u
-SET email = LOWER(g.nip || '@12342345.lockexam.local'),
+SET email = LOWER(g.nip || '@' || COALESCE(sch.npsn, '12342345') || '.lockexam.local'),
     encrypted_password = extensions.crypt(g.nip, extensions.gen_salt('bf')),
     email_confirmed_at = COALESCE(u.email_confirmed_at, NOW()),
     raw_app_meta_data = jsonb_build_object('provider', 'email', 'providers', array['email']),
@@ -2342,42 +2589,43 @@ SET email = LOWER(g.nip || '@12342345.lockexam.local'),
     role = 'authenticated',
     updated_at = NOW()
 FROM public.guru g
+LEFT JOIN public.sekolah sch ON sch.id = COALESCE(g.sekolah_id, 'sch_1')
 WHERE g.user_id = u.id OR LOWER(u.email) LIKE g.nip || '@%';
 
 -- 4. Sinkronkan user_id ke tabel siswa & guru
 UPDATE public.siswa s
 SET user_id = u.id
 FROM auth.users u
-WHERE LOWER(u.email) = LOWER(s.nisn || '@12342345.lockexam.local')
+WHERE LOWER(u.email) = LOWER(s.nisn || '@' || COALESCE((SELECT sch.npsn FROM public.sekolah sch WHERE sch.id = COALESCE(s.sekolah_id, 'sch_1') LIMIT 1), '12342345') || '.lockexam.local')
    OR LOWER(u.email) LIKE s.nisn || '@%';
 
 UPDATE public.guru g
 SET user_id = u.id
 FROM auth.users u
-WHERE LOWER(u.email) = LOWER(g.nip || '@12342345.lockexam.local')
+WHERE LOWER(u.email) = LOWER(g.nip || '@' || COALESCE((SELECT sch.npsn FROM public.sekolah sch WHERE sch.id = COALESCE(g.sekolah_id, 'sch_1') LIMIT 1), '12342345') || '.lockexam.local')
    OR LOWER(u.email) LIKE g.nip || '@%';
 
 -- 5. Pastikan profil siswa dan guru ada di public.profiles
 INSERT INTO public.profiles (id, nama, email, role, sekolah_id, nisn)
-SELECT u.id, s.nama, u.email, 'siswa', 'sch_1', s.nisn
+SELECT u.id, s.nama, u.email, 'siswa', COALESCE(s.sekolah_id, 'sch_1'), s.nisn
 FROM public.siswa s
 JOIN auth.users u ON (s.user_id = u.id OR LOWER(u.email) LIKE s.nisn || '@%')
 ON CONFLICT (id) DO UPDATE SET 
     nama = EXCLUDED.nama, 
     email = EXCLUDED.email, 
     role = 'siswa', 
-    sekolah_id = 'sch_1', 
+    sekolah_id = EXCLUDED.sekolah_id, 
     nisn = EXCLUDED.nisn;
 
 INSERT INTO public.profiles (id, nama, email, role, sekolah_id)
-SELECT u.id, g.nama, u.email, 'guru', 'sch_1'
+SELECT u.id, g.nama, u.email, 'guru', COALESCE(g.sekolah_id, 'sch_1')
 FROM public.guru g
 JOIN auth.users u ON (g.user_id = u.id OR LOWER(u.email) LIKE g.nip || '@%')
 ON CONFLICT (id) DO UPDATE SET 
     nama = EXCLUDED.nama, 
     email = EXCLUDED.email, 
     role = 'guru', 
-    sekolah_id = 'sch_1';
+    sekolah_id = EXCLUDED.sekolah_id;
 
 -- 6. Lengkapi auth.identities untuk semua user siswa, guru, dan admin
 DELETE FROM auth.identities
