@@ -234,15 +234,19 @@ CREATE TABLE IF NOT EXISTS public.seb_pengaturan (
 -- 3. PASTIKAN SEMUA KOLOM ADA (IDEMPOTENT)
 -- Migrasi tabel settings agar mendukung multi-sekolah (onConflict: sekolah_id,key)
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
-UPDATE public.settings SET sekolah_id = COALESCE(
-    NULLIF(sekolah_id, ''),
-    (SELECT id FROM public.sekolah ORDER BY created_at ASC LIMIT 1),
-    'sch_1'
-) WHERE sekolah_id IS NULL OR sekolah_id = '';
-ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_key_key;
 DO $$
 DECLARE r RECORD;
 BEGIN
+    EXECUTE '
+        UPDATE public.settings
+        SET sekolah_id = COALESCE(
+            NULLIF(sekolah_id, ''''),
+            (SELECT id FROM public.sekolah ORDER BY created_at ASC LIMIT 1),
+            ''sch_1''
+        )
+        WHERE sekolah_id IS NULL OR sekolah_id = ''''
+    ';
+    EXECUTE 'ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_key_key';
     FOR r IN
         SELECT conname FROM pg_constraint
         WHERE conrelid = 'public.settings'::regclass
@@ -251,35 +255,65 @@ BEGIN
     LOOP
         EXECUTE format('ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS %I', r.conname);
     END LOOP;
+    EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS settings_sekolah_key_uidx ON public.settings (sekolah_id, key)';
 END $$;
-CREATE UNIQUE INDEX IF NOT EXISTS settings_sekolah_key_uidx ON public.settings (sekolah_id, key);
 
--- Migrasi seb_pengaturan jika id sebelumnya bertipe UUID
+-- Migrasi seb_pengaturan (mendukung id INT + sekolah_id + onConflict: sekolah_id,id)
 DO $$
+DECLARE r RECORD;
 BEGIN
     IF EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'seb_pengaturan'
           AND column_name = 'id' AND data_type = 'uuid'
     ) THEN
-        DROP TABLE public.seb_pengaturan CASCADE;
-        CREATE TABLE public.seb_pengaturan (
-            id INT NOT NULL DEFAULT 1,
-            sekolah_id TEXT NOT NULL DEFAULT 'sch_1',
-            config_key TEXT,
-            bek TEXT[] DEFAULT '{}',
-            aktif BOOLEAN DEFAULT FALSE,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW(),
-            PRIMARY KEY (sekolah_id, id)
-        );
+        EXECUTE 'DROP TABLE public.seb_pengaturan CASCADE';
+        EXECUTE '
+            CREATE TABLE public.seb_pengaturan (
+                id INT NOT NULL DEFAULT 1,
+                sekolah_id TEXT NOT NULL DEFAULT ''sch_1'',
+                config_key TEXT,
+                bek TEXT[] DEFAULT ''{}'',
+                aktif BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMPTZ DEFAULT NOW(),
+                updated_at TIMESTAMPTZ DEFAULT NOW(),
+                PRIMARY KEY (sekolah_id, id)
+            )
+        ';
     ELSE
-        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS config_key TEXT;
-        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS bek TEXT[] DEFAULT '{}';
-        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
-        ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+        EXECUTE 'ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS sekolah_id TEXT DEFAULT ''sch_1''';
+        EXECUTE '
+            UPDATE public.seb_pengaturan
+            SET sekolah_id = COALESCE(
+                NULLIF(sekolah_id, ''''),
+                (SELECT id FROM public.sekolah ORDER BY created_at ASC LIMIT 1),
+                ''sch_1''
+            )
+            WHERE sekolah_id IS NULL OR sekolah_id = ''''
+        ';
+        EXECUTE 'ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS config_key TEXT';
+        EXECUTE 'ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS bek TEXT[] DEFAULT ''{}''';
+        EXECUTE 'ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS aktif BOOLEAN DEFAULT FALSE';
+        EXECUTE 'ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()';
+        EXECUTE 'ALTER TABLE public.seb_pengaturan ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()';
+        FOR r IN
+            SELECT conname FROM pg_constraint
+            WHERE conrelid = 'public.seb_pengaturan'::regclass
+              AND contype IN ('p', 'u')
+              AND array_length(conkey, 1) = 1
+        LOOP
+            EXECUTE format('ALTER TABLE public.seb_pengaturan DROP CONSTRAINT IF EXISTS %I', r.conname);
+        END LOOP;
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS seb_pengaturan_sekolah_id_uidx ON public.seb_pengaturan (sekolah_id, id)';
     END IF;
 END $$;
+
+ALTER TABLE public.guru ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
+ALTER TABLE public.kelas ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
+ALTER TABLE public.siswa ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
+ALTER TABLE public.mapel ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
+ALTER TABLE public.paket_soal ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
+ALTER TABLE public.ujian ADD COLUMN IF NOT EXISTS sekolah_id TEXT;
 ALTER TABLE public.siswa ADD COLUMN IF NOT EXISTS kelas TEXT;
 UPDATE public.siswa SET kelas = kelas_kode WHERE kelas IS NULL;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS kelas_kode TEXT;
