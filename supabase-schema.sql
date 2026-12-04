@@ -502,6 +502,15 @@ SET role = 'superadmin',
     sekolah_id = 'sch_1'
 WHERE LOWER(email) = 'andrinu33@gmail.com';
 
+-- Sinkronkan nama akun admin sekolah dengan nama sekolah di public.sekolah
+UPDATE public.profiles p
+SET nama = s.nama
+FROM public.sekolah s
+WHERE p.sekolah_id = s.id
+  AND p.role = 'admin'
+  AND s.nama IS NOT NULL
+  AND p.nama IS DISTINCT FROM s.nama;
+
 -- 5. FUNGSI DASAR UTAMA
 CREATE OR REPLACE FUNCTION public.my_sekolah_id()
 RETURNS TEXT AS $f$
@@ -718,6 +727,10 @@ BEGIN
         SET nama = v_nama,
             updated_at = NOW()
         WHERE id = NEW.sekolah_id AND nama IS DISTINCT FROM v_nama;
+
+        UPDATE public.profiles
+        SET nama = v_nama
+        WHERE sekolah_id = NEW.sekolah_id AND role = 'admin' AND nama IS DISTINCT FROM v_nama;
     END IF;
 
     IF v_npsn IS NOT NULL AND v_npsn IS DISTINCT FROM v_old_npsn THEN
@@ -1944,6 +1957,12 @@ BEGIN
         kelurahan_kode = p_kelurahan_kode,
         updated_at = NOW()
     WHERE id = v_sekolah_id;
+
+    IF v_new_nama IS NOT NULL THEN
+        UPDATE public.profiles
+        SET nama = v_new_nama
+        WHERE sekolah_id = v_sekolah_id AND role = 'admin' AND nama IS DISTINCT FROM v_new_nama;
+    END IF;
 
     IF v_new_npsn IS NOT NULL AND v_new_npsn IS DISTINCT FROM v_old_npsn THEN
         PERFORM public.sync_sekolah_npsn(v_sekolah_id, v_old_npsn, v_new_npsn);
