@@ -2417,17 +2417,17 @@ BEGIN
         v_npsn := '12342345';
     END IF;
 
-    -- ACTION: CREATE
-    IF v_action = 'create' THEN
+    -- ACTION: CREATE atau PASSWORD_BULK
+    IF v_action = 'create' OR v_action = 'password_bulk' THEN
         v_users := p_payload->'users';
 
         FOR v_user_item IN SELECT * FROM jsonb_array_elements(v_users)
         LOOP
             BEGIN
                 v_username := TRIM(v_user_item->>'username');
-                v_nama := COALESCE(TRIM(v_user_item->>'nama'), v_username);
-                v_role := COALESCE(v_user_item->>'role', 'siswa');
-                v_password := COALESCE(v_user_item->>'password', v_username);
+                v_nama := COALESCE(NULLIF(TRIM(v_user_item->>'nama'), ''), v_username);
+                v_role := COALESCE(NULLIF(TRIM(v_user_item->>'role'), ''), 'siswa');
+                v_password := COALESCE(NULLIF(TRIM(v_user_item->>'password'), ''), v_username);
 
                 IF v_username IS NULL OR v_username = '' THEN
                     RAISE EXCEPTION 'Username/NIP/NISN tidak boleh kosong';
@@ -2444,6 +2444,20 @@ BEGIN
                 SELECT id INTO v_uid FROM auth.users WHERE LOWER(email) = v_email LIMIT 1;
                 IF v_uid IS NULL THEN
                     SELECT id INTO v_uid FROM auth.users WHERE LOWER(email) = LOWER(v_username || '@sekolah.local') LIMIT 1;
+                END IF;
+                IF v_uid IS NULL THEN
+                    SELECT u.id INTO v_uid
+                    FROM public.siswa s
+                    JOIN auth.users u ON u.id = s.user_id
+                    WHERE s.nisn = v_username AND (s.sekolah_id = v_sekolah_id OR v_sekolah_id IS NULL)
+                    LIMIT 1;
+                END IF;
+                IF v_uid IS NULL THEN
+                    SELECT u.id INTO v_uid
+                    FROM public.guru g
+                    JOIN auth.users u ON u.id = g.user_id
+                    WHERE g.nip = v_username AND (g.sekolah_id = v_sekolah_id OR v_sekolah_id IS NULL)
+                    LIMIT 1;
                 END IF;
 
                 IF v_uid IS NULL THEN
@@ -2546,11 +2560,11 @@ BEGIN
                     CASE WHEN v_role = 'siswa' THEN v_username ELSE NULL END
                 )
                 ON CONFLICT (id) DO UPDATE SET
-                    nama = EXCLUDED.nama,
+                    nama = CASE WHEN EXCLUDED.nama <> EXCLUDED.email AND NULLIF(v_user_item->>'nama', '') IS NOT NULL THEN EXCLUDED.nama ELSE public.profiles.nama END,
                     email = EXCLUDED.email,
-                    role = EXCLUDED.role,
+                    role = COALESCE(NULLIF(v_user_item->>'role', ''), public.profiles.role),
                     sekolah_id = EXCLUDED.sekolah_id,
-                    nisn = EXCLUDED.nisn;
+                    nisn = COALESCE(EXCLUDED.nisn, public.profiles.nisn);
 
                 IF v_role = 'guru' THEN
                     UPDATE public.guru 
@@ -2574,9 +2588,9 @@ BEGIN
     -- ACTION: PASSWORD
     ELSIF v_action = 'password' THEN
         v_username := TRIM(p_payload->>'username');
-        v_new_password := p_payload->>'password';
+        v_new_password := COALESCE(NULLIF(TRIM(p_payload->>'password'), ''), v_username);
 
-        IF v_username IS NULL OR v_new_password IS NULL THEN
+        IF v_username IS NULL OR v_username = '' THEN
             RETURN jsonb_build_object('ok', false, 'error', 'Parameter tidak lengkap');
         END IF;
 
@@ -2590,10 +2604,22 @@ BEGIN
 
         UPDATE auth.users 
         SET encrypted_password = v_encrypted_pw,
+            confirmation_token = COALESCE(confirmation_token, ''),
+            recovery_token = COALESCE(recovery_token, ''),
+            email_change_token_new = COALESCE(email_change_token_new, ''),
+            email_change_token_current = COALESCE(email_change_token_current, ''),
+            email_change = COALESCE(email_change, ''),
+            phone_change = COALESCE(phone_change, ''),
+            phone_change_token = COALESCE(phone_change_token, ''),
+            reauthentication_token = COALESCE(reauthentication_token, ''),
+            email_change_confirm_status = COALESCE(email_change_confirm_status, 0),
+            email_confirmed_at = COALESCE(email_confirmed_at, NOW()),
             updated_at = NOW()
         WHERE LOWER(email) = v_email 
            OR LOWER(email) = LOWER(v_username || '@sekolah.local')
-           OR id IN (SELECT id FROM public.profiles WHERE (nisn = v_username OR email = v_email));
+           OR id IN (SELECT id FROM public.profiles WHERE (nisn = v_username OR email = v_email))
+           OR id IN (SELECT user_id FROM public.siswa WHERE nisn = v_username AND (sekolah_id = v_sekolah_id OR v_sekolah_id IS NULL) AND user_id IS NOT NULL)
+           OR id IN (SELECT user_id FROM public.guru WHERE nip = v_username AND (sekolah_id = v_sekolah_id OR v_sekolah_id IS NULL) AND user_id IS NOT NULL);
 
         RETURN jsonb_build_object('ok', true);
     ELSE
